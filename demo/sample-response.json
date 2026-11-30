@@ -87,5 +87,53 @@
         "detail": null
       }
     ]
+  },
+  "preservation_preserved_response": {
+    "bucket": "videos",
+    "case_number": "CASE-DEMO-0001",
+    "deadline": "2026-12-01T19:00:28.048257+00:00",
+    "key": "evidence-recording.mp4",
+    "receipt": {
+      "bucket": "videos",
+      "case_number": "CASE-DEMO-0001",
+      "deadline": "2026-12-01T19:00:28.048257+00:00",
+      "issued_at": "2026-11-30T19:00:28.072007+00:00",
+      "key": "evidence-recording.mp4",
+      "receipt_id": "abf54706bab2998066249123fd756c7aca0ef44c8b4b426eb21c024e15684be7",
+      "version_ids": [
+        "b4b6c018-1221-4e46-a5a5-7ae06e9dd144",
+        "f8b71228-cdca-4d5e-8a6c-8a1a3ce9f8d8"
+      ],
+      "versions": [
+        {
+          "mode": "COMPLIANCE",
+          "retain_until": "2026-12-01T19:00:28.048257+00:00",
+          "version_id": "b4b6c018-1221-4e46-a5a5-7ae06e9dd144"
+        },
+        {
+          "mode": "COMPLIANCE",
+          "retain_until": "2026-12-01T19:00:28.048257+00:00",
+          "version_id": "f8b71228-cdca-4d5e-8a6c-8a1a3ce9f8d8"
+        }
+      ]
+    },
+    "registered_at": "2026-11-30T19:00:28.072007+00:00",
+    "version_ids": [
+      "b4b6c018-1221-4e46-a5a5-7ae06e9dd144",
+      "f8b71228-cdca-4d5e-8a6c-8a1a3ce9f8d8"
+    ],
+    "_note": "GET re-fetch; POST /preservations returns the same shape plus status/confirmed_versions/failed_versions"
+  },
+  "preservation_incomplete_response": {
+    "bucket": "videos",
+    "case_number": "CASE-DEMO-0003",
+    "deadline": "2026-12-01T19:00:28.048257+00:00",
+    "key": "archive-recording.mp4",
+    "receipt": null,
+    "registered_at": "2026-11-30T19:00:55.973933+00:00",
+    "version_ids": [
+      "95887175-c885-4606-9b24-cf2810a12997",
+      "no-such-version-id"
+    ]
   }
 }

@@ -27,8 +27,13 @@ services:
       MINIO_SECRET_KEY: minioadmin
       MINIO_REGION: us-east-1
       MINIO_MAX_VERSIONS_PER_KEY: "100"
+      # Preservation registrations + receipts live on a volume so they
+      # survive container restarts/recreations.
+      MINIO_STORE_PATH: /data/preservations.json
     ports:
       - "8000:8000"
+    volumes:
+      - preserve-data:/data
     depends_on:
       minio:
         condition: service_healthy
@@ -36,3 +41,4 @@ services:
 
 volumes:
   minio-data:
+  preserve-data:

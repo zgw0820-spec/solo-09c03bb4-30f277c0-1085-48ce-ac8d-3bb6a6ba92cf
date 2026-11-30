@@ -28,6 +28,16 @@ class FakeS3:
         self.force_errors: Dict[tuple, tuple] = {}
         # When True, delete_objects raises a batch-level AccessDenied.
         self.raise_batch_access_denied = False
+        # Recorded put_object_retention calls (kwargs copies).
+        self.put_retention_calls: List[dict] = []
+        # When set, put_object_retention raises ClientError(*value).
+        # ``put_retention_error_applies`` simulates a lost response: the lock
+        # is applied but the client still sees the error.
+        self.put_retention_error: Optional[tuple] = None
+        self.put_retention_error_applies: bool = False
+        # When set, get_object_retention / head_object raise ClientError(*value).
+        self.get_retention_error: Optional[tuple] = None
+        self.head_object_error: Optional[tuple] = None
 
     # ---------------------------------------------------------------- setup
     def create_bucket(self, name: str) -> None:
@@ -171,13 +181,68 @@ class FakeS3:
         return {"DeleteMarker": True, "VersionId": str(uuid.uuid4())}
 
     def get_object_retention(self, **kwargs: Dict[str, Any]) -> Dict[str, Any]:
+        if self.get_retention_error:
+            code, message = self.get_retention_error
+            raise _ce(code, message, status=500 if code in ("InternalError", "500") else 400)
         item = self._find(kwargs["Bucket"], kwargs["Key"], kwargs["VersionId"])
         if item is None:
             raise _ce("NoSuchKey", status=404)
         lock = item.get("lock")
         if not lock:
             raise _ce("NoSuchObjectLockConfiguration", status=404)
-        return {"RetentionMode": lock["mode"], "RetainUntilDate": lock["until"]}
+        # Real boto3 shape: {"Retention": {"Mode": ..., "RetainUntilDate": ...}}
+        return {"Retention": {"Mode": lock["mode"], "RetainUntilDate": lock["until"]}}
+
+    def put_object_retention(self, **kwargs: Dict[str, Any]) -> Dict[str, Any]:
+        bucket, key, vid = kwargs["Bucket"], kwargs["Key"], kwargs["VersionId"]
+        retention = kwargs["Retention"]
+        self.put_retention_calls.append({
+            "Bucket": bucket, "Key": key, "VersionId": vid,
+            "Mode": retention["Mode"], "RetainUntilDate": retention["RetainUntilDate"],
+        })
+        item = self._find(bucket, key, vid)
+        if item is None or item["delete_marker"]:
+            raise _ce("NoSuchKey", status=404)
+        existing = item.get("lock")
+        if existing:
+            until = existing["until"]
+            if until.tzinfo is None:
+                until = until.replace(tzinfo=dt.timezone.utc)
+            if dt.datetime.now(dt.timezone.utc) < until:
+                new_until = retention["RetainUntilDate"]
+                if new_until.tzinfo is None:
+                    new_until = new_until.replace(tzinfo=dt.timezone.utc)
+                if existing["mode"] == "COMPLIANCE" and new_until < until:
+                    raise _ce("AccessDenied", "cannot shorten COMPLIANCE retention", status=403)
+                if existing["mode"] == "GOVERNANCE" and not kwargs.get("BypassGovernanceRetention"):
+                    raise _ce("AccessDenied", "GOVERNANCE retention requires bypass", status=403)
+        if self.put_retention_error:
+            code, message = self.put_retention_error
+            if self.put_retention_error_applies:
+                # Lost response: the lock was applied but the client sees an error.
+                item["lock"] = {"mode": retention["Mode"], "until": retention["RetainUntilDate"]}
+            raise _ce(code, message)
+        item["lock"] = {"mode": retention["Mode"], "until": retention["RetainUntilDate"]}
+        return {}
+
+    def head_object(self, **kwargs: Dict[str, Any]) -> Dict[str, Any]:
+        if self.head_object_error:
+            code, message = self.head_object_error
+            raise _ce(code, message, status=500 if code in ("InternalError", "500") else 400)
+        item = self._find(kwargs["Bucket"], kwargs["Key"], kwargs["VersionId"])
+        if item is None:
+            raise _ce("NoSuchKey", status=404)
+        out: Dict[str, Any] = {
+            "VersionId": item["version_id"],
+            "ContentLength": item["size"] or 0,
+        }
+        lock = item.get("lock")
+        if lock:
+            out["ObjectLockMode"] = lock["mode"]
+            out["ObjectLockRetainUntilDate"] = lock["until"]
+        if item.get("hold"):
+            out["ObjectLockLegalHoldStatus"] = "ON"
+        return out
 
     def get_object_legal_hold(self, **kwargs: Dict[str, Any]) -> Dict[str, Any]:
         item = self._find(kwargs["Bucket"], kwargs["Key"], kwargs["VersionId"])

@@ -164,7 +164,9 @@ def _lock_description(s3: S3ClientLike, bucket: str, key: str, version_id: str) 
     try:
         retention_resp = s3.get_object_retention(Bucket=bucket, Key=key, VersionId=version_id)
         retention = retention_resp.get("Retention", retention_resp)
-        mode = retention.get("RetentionMode")
+        # boto3 nests {"Mode", "RetainUntilDate"} under "Retention"; some
+        # S3-compatible servers flatten the keys instead.
+        mode = retention.get("Mode") or retention.get("RetentionMode")
         until = retention.get("RetainUntilDate")
         if mode:
             parts.append(f"retention={mode}" + (f" until {_iso(until)}" if until else ""))

@@ -20,6 +20,17 @@ Scenario built (all keys share bucket ``videos``):
     plain content, latest version is NOT a delete marker
     -> cleanup API must reject the key (HTTP 409).
 
+* videos/evidence-recording.mp4
+    three plain content versions, no locks, NOT taken down
+    -> the preservation demo locks two of them per case number, then takes
+       the key down and runs /cleanup: preserved versions + delete marker
+       stay, the unprotected third version is reclaimed.
+
+* videos/archive-recording.mp4
+    one plain content version
+    -> preservation demo target for the partial-failure branch
+       (one real + one non-existent version id).
+
 Run inside the compose network:
     docker compose run --rm cleaner python -m demo.seed
 or against a local MinIO:
@@ -39,6 +50,8 @@ BUCKET = os.getenv("DEMO_BUCKET", "videos")
 LOCKED_KEY = "locked-recording.mp4"
 EXPIRABLE_KEY = "expired-lock-recording.mp4"
 LIVE_KEY = "not-taken-down.mp4"
+EVIDENCE_KEY = "evidence-recording.mp4"
+ARCHIVE_KEY = "archive-recording.mp4"
 
 
 def client():
@@ -121,6 +134,15 @@ def seed(s3) -> None:
     # --- Key 3: no takedown at all ------------------------------------------
     s3.put_object(Bucket=BUCKET, Key=LIVE_KEY, Body=b"still-live-recording")
     print(f"seeded {LIVE_KEY}: 1 live version, no delete marker")
+
+    # --- Key 4: preservation demo target (unlocked, not taken down) ---------
+    for take in (b"evidence-take-1", b"evidence-take-2", b"evidence-take-3"):
+        s3.put_object(Bucket=BUCKET, Key=EVIDENCE_KEY, Body=take)
+    print(f"seeded {EVIDENCE_KEY}: 3 unlocked content versions (preservation demo)")
+
+    # --- Key 5: partial-failure preservation demo target --------------------
+    s3.put_object(Bucket=BUCKET, Key=ARCHIVE_KEY, Body=b"archive-take-1")
+    print(f"seeded {ARCHIVE_KEY}: 1 unlocked content version (partial demo)")
 
 
 def main() -> None:

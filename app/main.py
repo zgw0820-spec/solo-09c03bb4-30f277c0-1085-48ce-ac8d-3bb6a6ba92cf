@@ -1,11 +1,12 @@
-"""FastAPI application: single-key MinIO version cleanup API."""
+"""FastAPI application: MinIO version preservation + single-key cleanup API."""
 from __future__ import annotations
 
-from typing import Any, Dict, List
+import datetime as _dt
+from typing import Any, Dict, List, Optional
 
 from fastapi import Depends, FastAPI
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from .cleanup import (
     CleanupError,
@@ -14,16 +15,23 @@ from .cleanup import (
     list_versions,
 )
 from .config import get_settings
+from .preservation import (
+    PreservationApplication,
+    PreservationError,
+    CaseNotFoundError,
+    preserve_versions,
+)
 from .s3 import get_s3_client
+from .store import PreservationStore, StoreError, get_store
 
 app = FastAPI(
-    title="MinIO Single-Key Version Cleanup API",
-    version="1.0.0",
+    title="MinIO Evidence Preservation & Cleanup API",
+    version="2.0.0",
     description=(
-        "Deletes old versions of one MinIO/S3 key after takedown. "
-        "Only keys whose latest version is a delete marker are accepted; "
-        "the delete marker is reclaimed only after all old content is "
-        "confirmed gone."
+        "Preserves specific recording versions under COMPLIANCE object locks "
+        "per case number (with persistent receipts), and deletes old versions "
+        "of one MinIO/S3 key after takedown. Locked versions and delete "
+        "markers survive cleanup; unprotected old versions are reclaimed."
     ),
 )
 
@@ -31,6 +39,50 @@ app = FastAPI(
 class CleanupRequest(BaseModel):
     bucket: str = Field(min_length=1, description="Bucket name (versioning + object lock enabled)")
     key: str = Field(min_length=1, description="Object key to clean up")
+
+
+class PreserveRequest(BaseModel):
+    case_number: str = Field(
+        min_length=1, max_length=128,
+        description="Case number; one registration per number, conflicts are rejected",
+    )
+    bucket: str = Field(min_length=1, description="Bucket name (versioning + object lock enabled)")
+    key: str = Field(min_length=1, description="Recording object key")
+    version_ids: List[str] = Field(
+        min_length=1, description="Content version IDs to preserve (delete markers not allowed)",
+    )
+    deadline: _dt.datetime = Field(
+        description="UTC time every listed version must stay locked until (e.g. 2027-01-01T00:00:00Z)",
+    )
+
+    @field_validator("version_ids")
+    @classmethod
+    def _ids_not_blank(cls, value: List[str]) -> List[str]:
+        if any(not v or not v.strip() for v in value):
+            raise ValueError("version_ids must not contain blank entries")
+        # The version set is what matters; deduplicate, keep request order.
+        return list(dict.fromkeys(value))
+
+    @field_validator("deadline")
+    @classmethod
+    def _deadline_must_be_utc_aware(cls, value: _dt.datetime) -> _dt.datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("deadline must carry a timezone offset (UTC, e.g. ...T00:00:00Z)")
+        return value.astimezone(_dt.timezone.utc)
+
+
+class PreserveResponse(BaseModel):
+    case_number: str
+    bucket: str
+    key: str
+    version_ids: List[str]
+    deadline: str
+    registered_at: str
+    status: str
+    message: str
+    confirmed_versions: List[Dict[str, Any]]
+    failed_versions: List[Dict[str, Any]]
+    receipt: Optional[Dict[str, Any]]
 
 
 class CleanupResponse(BaseModel):
@@ -53,6 +105,32 @@ async def cleanup_error_handler(_request, exc: CleanupError):
             "error": exc.code,
             "message": exc.message,
             "details": exc.details,
+        },
+    )
+
+
+@app.exception_handler(PreservationError)
+async def preservation_error_handler(_request, exc: PreservationError):
+    return JSONResponse(
+        status_code=exc.http_status,
+        content={
+            "status": STATUS_REJECTED,
+            "error": exc.code,
+            "message": exc.message,
+            "details": exc.details,
+        },
+    )
+
+
+@app.exception_handler(StoreError)
+async def store_error_handler(_request, exc: StoreError):
+    return JSONResponse(
+        status_code=500,
+        content={
+            "status": STATUS_REJECTED,
+            "error": "store_unavailable",
+            "message": str(exc),
+            "details": {},
         },
     )
 
@@ -104,3 +182,46 @@ def cleanup(req: CleanupRequest, s3=Depends(get_s3_client)):
         retained_versions=result.retained_versions,
         delete_markers=result.delete_markers,
     )
+
+
+@app.post("/preservations", response_model=PreserveResponse)
+def preserve(
+    req: PreserveRequest,
+    s3=Depends(get_s3_client),
+    store: PreservationStore = Depends(get_store),
+):
+    """Register a case and COMPLIANCE-lock the listed versions until the deadline.
+
+    Idempotent for identical re-submissions (remediation); conflicting reuse of
+    the case number is rejected before any lock is modified.
+    """
+    application = PreservationApplication(
+        case_number=req.case_number,
+        bucket=req.bucket,
+        key=req.key,
+        version_ids=req.version_ids,
+        deadline=req.deadline,
+    )
+    result = preserve_versions(s3, store, application)
+    return PreserveResponse(
+        case_number=result.case_number,
+        bucket=result.bucket,
+        key=result.key,
+        version_ids=result.version_ids,
+        deadline=result.deadline,
+        registered_at=result.registered_at,
+        status=result.status,
+        message=result.message,
+        confirmed_versions=result.confirmed_versions,
+        failed_versions=result.failed_versions,
+        receipt=result.receipt,
+    )
+
+
+@app.get("/preservations/{case_number}")
+def get_preservation(case_number: str, store: PreservationStore = Depends(get_store)):
+    """Re-fetch a case registration and its receipt (survives restarts)."""
+    record = store.get(case_number)
+    if record is None:
+        raise CaseNotFoundError(f"no preservation registered for case '{case_number}'")
+    return record

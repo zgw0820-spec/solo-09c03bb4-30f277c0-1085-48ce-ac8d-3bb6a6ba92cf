@@ -19,6 +19,10 @@ class Settings(BaseSettings):
     # (content versions + delete markers combined).
     max_versions_per_key: int = Field(default=100)
 
+    # Where preservation case registrations + receipts are persisted.
+    # Must survive service restarts, so docker-compose mounts a volume there.
+    store_path: str = Field(default=".data/preservations.json")
+
 
 @lru_cache
 def get_settings() -> Settings:
